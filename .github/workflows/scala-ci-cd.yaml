@@ -78,8 +78,9 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL'
 
-      # 1️⃣-3 스칼라 API 애플리케이션 도커 이미지 푸시
+      # 1️⃣-3 스칼라 API 애플리케이션 도커 이미지 푸시 (main에서만: PR 코드가 :latest를 덮어쓰지 않게)
       - name: Push Scala API Docker image
+        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v5
         with:
           context: ./custom-scala-api
@@ -111,8 +112,9 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL'
 
-      # 2️⃣-3 Flyway 마이그레이션 도커 이미지 푸시
+      # 2️⃣-3 Flyway 마이그레이션 도커 이미지 푸시 (main에서만)
       - name: Push Flyway Migration Docker image
+        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v5
         with:
           context: ./custom-scala-api
@@ -122,37 +124,29 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/notes/scala/flyway-migrations:latest            
             ghcr.io/${{ github.repository_owner }}/notes/scala/flyway-migrations:${{ github.sha }}
 
-      # 3️⃣ [수정 단계] GitOps 레포지토리 업데이트 (deployment 및 migration-job 둘 다 패치)
-      - name: Update GitOps repository
-        shell: bash
-        env:
-          GIT_TOKEN: ${{ secrets.GITOPS_PAT }}
-        run: |
-          git config --global credential.helper store
-          echo "https://${GIT_TOKEN}:x-oauth-basic@github.com" > ~/.git-credentials
-          
-          rm -rf gitops
-          
-          # 💡 본인의 스칼라 전용 GitOps 레포지토리 주소로 수정하세요 (예: scala-api-gitops)
-          git clone https://github.com/kkw855/fullstack-notes-scala-gitops.git gitops
-          cd gitops
+      # 3️⃣ GitOps 레포지토리 체크아웃 (인증과 정리는 checkout 액션이 처리)
+      - name: Checkout GitOps repository
+        if: github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/infra-k3s
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
 
-          # OS 환경(Mac vs Linux)에 따른 sed 치환 처리
-          if [[ "$OSTYPE" == "darwin"* ]]; then
-            # 1. API 서버 이미지 태그 업데이트 (기존)
-            sed -i '' "s|image: ghcr.io/${{ github.repository_owner }}/notes/scala/custom-scala-api:.*|image: ghcr.io/${{ github.repository_owner }}/notes/scala/custom-scala-api:${{ github.sha }}|g" deployment.yaml
-            # 2. Flyway 마이그레이션 Job 이미지 태그 업데이트 (추가)
-            sed -i '' "s|image: ghcr.io/${{ github.repository_owner }}/notes/scala/flyway-migrations:.*|image: ghcr.io/${{ github.repository_owner }}/notes/scala/flyway-migrations:${{ github.sha }}|g" migration-job.yaml
-          else
-            # 1. API 서버 이미지 태그 업데이트 (기존)
-            sed -i "s|image: ghcr.io/${{ github.repository_owner }}/notes/scala/custom-scala-api:.*|image: ghcr.io/${{ github.repository_owner }}/notes/scala/custom-scala-api:${{ github.sha }}|g" deployment.yaml
-            # 2. Flyway 마이그레이션 Job 이미지 태그 업데이트 (추가)
-            sed -i "s|image: ghcr.io/${{ github.repository_owner }}/notes/scala/flyway-migrations:.*|image: ghcr.io/${{ github.repository_owner }}/notes/scala/flyway-migrations:${{ github.sha }}|g" migration-job.yaml
-          fi
-          
-          # Git 커밋 및 푸시
-          git config --global user.name "GitHub Actions"
-          git config --global user.email "actions@github.com"
-          git add deployment.yaml migration-job.yaml
-          git commit -m "Update Scala API & Flyway Migration images to ${{ github.sha }}"
-          git push -f https://${GIT_TOKEN}@github.com/kkw855/fullstack-notes-scala-gitops.git main
+      # 4️⃣ 이미지 태그 갱신 → 커밋 → 푸시 (deployment 및 migration-job 둘 다 패치)
+      - name: Update image tags
+        if: github.ref == 'refs/heads/main'
+        working-directory: gitops/workloads/fullstack-notes/scala
+        env:
+          REG: ghcr.io/${{ github.repository_owner }}/notes/scala
+          TAG: ${{ github.sha }}
+        run: |
+          sed -i "s|$REG/custom-scala-api:.*|$REG/custom-scala-api:$TAG|"   deployment.yaml
+          sed -i "s|$REG/flyway-migrations:.*|$REG/flyway-migrations:$TAG|" migration-job.yaml
+
+          git diff --quiet && exit 0   # 같은 SHA로 다시 돌리면 바뀐 게 없으니 여기서 종료
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update Scala API & Flyway Migration images to $TAG"
+          git pull --rebase origin main   # 다른 커밋이 먼저 들어왔으면 그 위에 얹기
+          git push origin main

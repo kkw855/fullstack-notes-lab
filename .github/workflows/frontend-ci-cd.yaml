@@ -95,7 +95,9 @@ jobs:
           fi
 
       # 3️⃣ 위 스캔 단계에서 에러(exit-code: 1)가 나지 않아야만 푸시가 실행됩니다.
+      #    main에서만 푸시합니다 (PR 코드가 :latest를 덮어쓰지 않게).
       - name: Push Frontend Docker image
+        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v5
         with:
           context: ./frontend
@@ -105,31 +107,28 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/notes-frontend:latest
             ghcr.io/${{ github.repository_owner }}/notes-frontend:${{ github.sha }}
 
-      # 2️⃣ GitOps 레포지토리 업데이트 (deployment 이미지 태그 패치)
-      - name: Update GitOps repository
-        shell: bash
+      # 4️⃣ GitOps 레포지토리 체크아웃 (인증과 정리는 checkout 액션이 처리)
+      - name: Checkout GitOps repository
+        if: github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/infra-k3s
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
+
+      # 5️⃣ 이미지 태그 갱신 → 커밋 → 푸시 (base만 고치면 kotlin·scala overlay에 모두 반영)
+      - name: Update image tag
+        if: github.ref == 'refs/heads/main'
+        working-directory: gitops/workloads/fullstack-notes/frontend
         env:
-          GIT_TOKEN: ${{ secrets.GITOPS_PAT }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/notes-frontend
+          TAG: ${{ github.sha }}
         run: |
-          git config --global credential.helper store
-          echo "https://${GIT_TOKEN}:x-oauth-basic@github.com" > ~/.git-credentials
+          sed -i "s|$IMAGE:.*|$IMAGE:$TAG|" base/deployment.yaml
 
-          rm -rf gitops
-
-          # 💡 프론트엔드 전용 GitOps 레포지토리
-          git clone https://github.com/kkw855/fullstack-notes-frontend-gitops.git gitops
-          cd gitops
-
-          # OS 환경(Mac vs Linux)에 따른 sed 치환 처리
-          if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s|image: ghcr.io/${{ github.repository_owner }}/notes-frontend:.*|image: ghcr.io/${{ github.repository_owner }}/notes-frontend:${{ github.sha }}|g" base/deployment.yaml
-          else
-            sed -i "s|image: ghcr.io/${{ github.repository_owner }}/notes-frontend:.*|image: ghcr.io/${{ github.repository_owner }}/notes-frontend:${{ github.sha }}|g" base/deployment.yaml
-          fi
-
-          # Git 커밋 및 푸시
-          git config --global user.name "GitHub Actions"
-          git config --global user.email "actions@github.com"
-          git add base/deployment.yaml
-          git commit -m "Update Frontend image to ${{ github.sha }}"
-          git push -f https://${GIT_TOKEN}@github.com/kkw855/fullstack-notes-frontend-gitops.git main
+          git diff --quiet && exit 0   # 같은 SHA로 다시 돌리면 바뀐 게 없으니 여기서 종료
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update Frontend image to $TAG"
+          git pull --rebase origin main   # 다른 커밋이 먼저 들어왔으면 그 위에 얹기
+          git push origin main

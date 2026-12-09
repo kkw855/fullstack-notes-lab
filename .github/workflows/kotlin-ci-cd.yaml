@@ -73,8 +73,9 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL'
 
-      # 3️⃣ 코틀린 API 애플리케이션 도커 이미지 푸시
+      # 3️⃣ 코틀린 API 애플리케이션 도커 이미지 푸시 (main에서만: PR 코드가 :latest를 덮어쓰지 않게)
       - name: Push Kotlin API Docker image
+        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v5
         with:
           context: ./custom-kotlin-api
@@ -84,30 +85,30 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/custom-kotlin-api:latest
             ghcr.io/${{ github.repository_owner }}/custom-kotlin-api:${{ github.sha }}
 
-      # 4️⃣ [수정 단계] GitOps 저장소 업데이트 (deployment 이미지 태그 패치)
+      # 4️⃣ GitOps 레포지토리 체크아웃 (인증과 정리는 checkout 액션이 처리)
+      - name: Checkout GitOps repository
+        if: github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/infra-k3s
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
+
+      # 5️⃣ 이미지 태그 갱신 → 커밋 → 푸시 (deployment 이미지 태그 패치)
       # 💡 Flyway는 Spring Boot 앱 시작 시 자동으로 마이그레이션을 실행하므로,
       #    scala 쪽과 달리 별도의 migration Job/이미지가 필요 없습니다.
-      - name: Update GitOps repository
-        shell: bash
+      - name: Update image tag
+        if: github.ref == 'refs/heads/main'
+        working-directory: gitops/workloads/fullstack-notes/kotlin
         env:
-          GIT_TOKEN: ${{ secrets.GITOPS_PAT }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/custom-kotlin-api
+          TAG: ${{ github.sha }}
         run: |
-          git config --global credential.helper store
-          echo "https://${GIT_TOKEN}:x-oauth-basic@github.com" > ~/.git-credentials
+          sed -i "s|$IMAGE:.*|$IMAGE:$TAG|" deployment.yaml
 
-          rm -rf gitops
-
-          git clone https://github.com/kkw855/fullstack-notes-kotlin-gitops.git gitops
-          cd gitops
-
-          if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s|image: ghcr.io/${{ github.repository_owner }}/custom-kotlin-api:.*|image: ghcr.io/${{ github.repository_owner }}/custom-kotlin-api:${{ github.sha }}|g" deployment.yaml
-          else
-            sed -i "s|image: ghcr.io/${{ github.repository_owner }}/custom-kotlin-api:.*|image: ghcr.io/${{ github.repository_owner }}/custom-kotlin-api:${{ github.sha }}|g" deployment.yaml
-          fi
-
-          git config --global user.name "GitHub Actions"
-          git config --global user.email "actions@github.com"
-          git add deployment.yaml
-          git commit -m "Update Kotlin API image to ${{ github.sha }}"
-          git push -f https://${GIT_TOKEN}@github.com/kkw855/fullstack-notes-kotlin-gitops.git main
+          git diff --quiet && exit 0   # 같은 SHA로 다시 돌리면 바뀐 게 없으니 여기서 종료
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update Kotlin API image to $TAG"
+          git pull --rebase origin main   # 다른 커밋이 먼저 들어왔으면 그 위에 얹기
+          git push origin main
